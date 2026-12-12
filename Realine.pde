@@ -3,18 +3,32 @@
  *   「Real!ne」― 骨組み 【Android モード版】
  *   Processing 4.3.4 + Android Mode / 外部ライブラリ不要
  * ============================================================
- *  PC（Java モード）版から、Android で動くように書き換えたものです。
+ *  PC（Java モード）版 ver_1_8 から、Android で動くように書き換えたものです。
  *  主な違い:
  *    ・通信は java.net.http（Android に無い）ではなく HttpURLConnection
  *    ・入力ウィンドウ（Swing）の代わりに Android のダイアログ（AlertDialog）
  *    ・マウスカーソル・ホイール・キーボード操作は無し → タップとドラッグで操作
+ *      （黒い透かしは「指が触れている間」に出ます）
  *    ・スマホの「戻る」で 1 つ前の画面へ（ログイン画面・ハブ画面ではアプリを閉じる）
  *    ・ログイン情報・メモ・AI の APIキーは、アプリ専用の保存場所（getFilesDir）に保存
  *    ・画面は全画面（fullScreen）。縦長のスマホでも、下の部品は画面の下端に合わせる
  *
  *  ★ 必ずやること:
- *    メニュー「Android」→「Sketch Permissions」で INTERNET にチェック
- *    （チェックしないと、ログインもチャットも通信できません）
+ *    ・スケッチのフォルダ名とこのタブの名前を同じ「Realine」にする
+ *    ・メニュー「Android」→「Sketch Permissions」で INTERNET にチェック
+ * ============================================================
+ *  いまできること:
+ *    ・白背景＋黒文字のシンプルなログイン画面
+ *    ・なかまSNS のアカウントでログイン（次回からは自動ログイン）
+ *    ・ログイン後に「チャット」「メモ」「AI」を選ぶ画面
+ *      （各機能の中身は ChatScreen / MemoScreen / AIScreen に作っていく）
+ *    ・グループチャット（メンバー全員で 1 つの部屋。機能は ChatAPI.pde タブ。使い方は CHAT_API.md）
+ *      相手のメッセージをクリックで「！」のリアクション（事前に chat_reactions.sql を実行）
+ *    ・3 つのボタンのアイコンは data/icon_chat.png / icon_memo.png / icon_AI.png の画像を表示
+ *      （画像が無いときは Processing の図形で描画。drawChatButton / drawMemoButton / drawAIButton）
+ *    ・ログイン画面のタイトルロゴは data/titleLogo.png を置くと表示
+ *    ・メモ（テキスト・フォルダ。MemoScreen.pde / MemoAPI.pde タブ）
+ *      Supabase は使わず、このパソコンの中にログインしたユーザーごとに保存
  *
  *  準備:
  *    下の SUPABASE_URL / SUPABASE_KEY を index.html と同じ値に、
@@ -25,22 +39,24 @@
  * ============================================================
  */
 
+// 【Android】java.net.http などの import は使わない（Android に無いため）
+
 // ===================== ★ 設定 =====================
 final String APP_NAME     = "Real!ne";   // ← 決まったらここを変える
 final String SUPABASE_URL = "https://vgmdqikboftwnhomtbci.supabase.co";
 final String SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZnbWRxaWtib2Z0d25ob210YmNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NTIzMjYsImV4cCI6MjExMjAyODMyNn0.K8Cer4JUs7qDNsk3aYEJN6eQFOa7W0vf0o-M1qMYmmU";
 final String WEB_URL      = "https://teal-pegasus-f8356d.netlify.app";  // 新規登録はWeb版で
-final boolean AUTO_LOGIN  = false;   // false にすると毎回ログイン画面から（チームでテストするときに便利）
+final boolean AUTO_LOGIN  = true;   // false にすると毎回ログイン画面から（チームでテストするときに便利）
 // ===================================================
 
 // 色
 final color INK = #111111, PAPER = #FFFFFF, GRAY = #8A8A8A, LIGHT = #E6E6E6, GREEN = #4BAF7D;
 
 // ===================== ★ グリッド（画面を 横9 × 縦16 の正方形のマスに分けた目盛り） =====================
-//  座標や大きさはすべてこの目盛りで指定しています。
-//    g(n) … 1 = 1マスの大きさ。位置・幅・高さ・文字・線の太さ、すべてこれ1つ
-//  【Android】スマホは 9:16 より縦長のことが多いので、マスは「横幅 ÷ 9」に合わせ、
-//            画面の下にある部品（入力欄・＋ボタンなど）は height から逆算して下端にそろえています
+//  size() を変えても同じ見た目になるように、座標や大きさはすべてこの目盛りで指定しています。
+//    g(n) … 1 = 1マスの大きさ（width / 9 = height / 16）。位置・幅・高さ・文字・線の太さ、すべてこれ1つ
+//  例：630×1120 のとき g(1) = 70px、g(4.5) = 画面の横の中央、g(8) = 画面の縦の中央
+//  ※ 画面は 9:16 にしてください。比率がずれた場合は、はみ出さないよう小さいほうのマスに合わせます
 final int GRID_COLS = 9, GRID_ROWS = 16;
 float G;   // 1マスの大きさ（px）
 
@@ -65,11 +81,12 @@ AIScreen aiScreen;
 SettingsScreen settingsScreen;
 
 // ----画像----
-PImage teamLogoImg, // チームロゴ
+PImage titleLogoImg,// アプリのタイトルロゴ（ログイン画面の上。data/titleLogo.png）
        chatImg,     // チャットアイコン
        memoImg,     // メモアイコン
        AIImg,       // AIアイコン
-       sendImg;     // チャットの送信（紙飛行機）アイコン
+       sendImg,     // チャットの送信（紙飛行機）アイコン
+       bangImg;     // チャットの「！」リアクションのアイコン（data/icon_bang.png）
 
 
 // ============================================================
@@ -85,8 +102,9 @@ void setup() {
   updateGrid();     // 目盛りを決める（フォントや画面を作る前に）
   frameRate(60);
   String base = pickFont();
-  fTitle = createFont(base, g(0.5), true);      // 0.5マス
-  fBold  = createFont(base, g(0.2), true);      // 0.2マス
+  String bold = pickBoldFont();   // 【Android】太字のフォント
+  fTitle = createFont(bold, g(0.5), true);      // 0.5マス
+  fBold  = createFont(bold, g(0.2), true);      // 0.2マス
   fText  = createFont(base, g(0.2), true);      // 0.2マス
   fSmall = createFont(base, g(0.1625), true);   // 約0.16マス
 
@@ -103,8 +121,15 @@ void setup() {
   }
 }
 
+boolean imgRetried = false;   // 【Android】画像の読み込みをやり直したか
+
 void draw() {
   background(PAPER);
+  // 【Android】起動直後に画像が読めなかったときは、少し待ってから 1 回だけ読み直す
+  if (!imgRetried && frameCount > 5) {
+    imgRetried = true;
+    if (titleLogoImg == null || chatImg == null || memoImg == null || AIImg == null || sendImg == null || bangImg == null) loadImg();
+  }
   if (backRequested) { backRequested = false; screen.onBack(); }
   screen.draw();
 }
@@ -112,6 +137,33 @@ void draw() {
 // 【Android】マウスカーソルは無いので、何もしない（PC版と同じ書き方のまま使えるように残してある）
 final int ARROW = 0, TEXT = 2, HAND = 12;
 void setCursor(int c) {}
+
+// ---- 触れたときの黒い透かし（【Android】指が触れている間、押せる場所に重ねる） ----
+final int HOVER_SHADE = 50;   // 透かしの濃さ（0〜255。歯車アイコンと同じ 50）
+void shadeRect(float x, float y, float w, float h, float r) { noStroke(); fill(INK, HOVER_SHADE); rect(x, y, w, h, r); }
+void shadeRect(float x, float y, float w, float h, float tl, float tr, float br, float bl) { noStroke(); fill(INK, HOVER_SHADE); rect(x, y, w, h, tl, tr, br, bl); }
+void shadeCircle(float cx, float cy, float d) { noStroke(); fill(INK, HOVER_SHADE); ellipse(cx, cy, d, d); }
+
+// ---- 一番下までスクロールするボタン（チャット・AI の右下）。newDot が true なら緑の点（新着あり） ----
+Rect drawScrollDownButton(float cx, float cy, boolean newDot) {
+  float d = g(0.9);
+  boolean h = dist(mouseX, mouseY, cx, cy) < d / 2;
+  if (h) setCursor(HAND);
+  noStroke();
+  fill(INK);
+  ellipse(cx + g(0.05), cy + g(0.05), d, d);   // 影
+  fill(PAPER);
+  ellipse(cx, cy, d, d);
+  stroke(INK);
+  strokeWeight(g(0.05));
+  float s = g(0.17);
+  line(cx - s, cy - s * 0.4, cx, cy + s * 0.6);   // 下向きの矢印
+  line(cx, cy + s * 0.6, cx + s, cy - s * 0.4);
+  noStroke();
+  if (newDot) { fill(GREEN); ellipse(cx + d * 0.35, cy - d * 0.35, g(0.25), g(0.25)); }
+  if (h) shadeCircle(cx, cy, d);
+  return new Rect().set(cx - d / 2, cy - d / 2, d, d);
+}
 
 // ============================================================
 //  【Android】タッチ操作
@@ -197,7 +249,7 @@ class LoginScreen extends Screen {
   TextField pass  = new TextField("パスワード", true);
   Rect rLogin = new Rect(), rSignup = new Rect(), rShow = new Rect();
   volatile boolean busy = false;
-  volatile boolean asking = false;   // 入力ウィンドウを出しているとき
+  volatile boolean asking = false;   // 【Android】入力ウィンドウを出しているとき
   volatile String error = "";
   float appear = 0;
 
@@ -216,31 +268,29 @@ class LoginScreen extends Screen {
     appear = min(1, appear + 0.04);
     float e = 1 - pow(1 - appear, 3);
     float cx = g(4.5);                              // 画面の横の中央
-    float top = g(3.111) + (1 - e) * g(0.25);      // 上から約3.1マス目
+    float slide = (1 - e) * g(0.25);               // 開いたときに少し下から浮かび上がる
 
-    // チームのロゴ（data/logo.png があれば、タイトルの上に表示）
-    if (teamLogoImg != null) {
-      float maxW = g(3), maxH = g(2.5);                            // ロゴを表示する最大の大きさ（3×2.5マス）
-      float sc = min(1, min(maxW / teamLogoImg.width, maxH / teamLogoImg.height));
-      float lw = teamLogoImg.width * sc, lh = teamLogoImg.height * sc;
-      float ly = g(1.630) + (1 - e) * g(0.25);                    // 上から約1.6マス目
+    // アプリのタイトルロゴ（data/titleLogo.png。下線もロゴの画像に含まれている）
+    if (titleLogoImg != null) {
+      float sc = min(g(6) / titleLogoImg.width, g(3) / titleLogoImg.height);   // 横 6 マスに収める
+      float lw = titleLogoImg.width * sc, lh = titleLogoImg.height * sc;
       tint(255, 255 * e);
-      image(teamLogoImg, cx - lw / 2, ly, lw, lh);
+      image(titleLogoImg, cx - lw / 2, g(4.9) - lh + slide, lw, lh);   // 下線が上から約4.9マス目に来るように
       noTint();
-      top = ly + lh + g(1.125);                                    // タイトルをロゴの下にずらす
+    } else {
+      // 画像がないときは文字と下線で表示
+      textFont(fTitle);
+      textAlign(CENTER, BASELINE);
+      fill(INK, 255 * e);
+      text(APP_NAME, cx, g(4.4) + slide);
+      stroke(INK, 255 * e);
+      strokeWeight(g(0.025));
+      float lineW = g(6) * e;
+      line(cx - lineW / 2, g(4.9) + slide, cx + lineW / 2, g(4.9) + slide);
+      noStroke();
     }
 
-    // アプリ名と下線
-    textFont(fTitle);
-    textAlign(CENTER, BASELINE);
-    fill(INK, 255 * e);
-    text(APP_NAME, cx, top);
-    float tw = max(textWidth(APP_NAME) + g(0.5), g(2.5));
-    stroke(INK, 255 * e);
-    strokeWeight(g(0.025));
-    float lineW = tw * e;
-    line(cx - lineW / 2, top + g(0.275), cx + lineW / 2, top + g(0.275));
-    noStroke();
+    float top = g(5.3) + slide;                     // 入力欄などはここから下（上から約5.3マス目）
 
     if (!configured()) {
       textFont(fSmall);
@@ -263,6 +313,7 @@ class LoginScreen extends Screen {
     textAlign(RIGHT, CENTER);
     fill(rShow.hit(mouseX, mouseY) ? INK : GRAY);
     text(pass.reveal ? "隠す" : "表示", fx + fw - g(0.15), pass.y + pass.h / 2 - g(0.0125));
+    if (rShow.hit(mouseX, mouseY)) { setCursor(HAND); shadeRect(rShow.x, rShow.y, rShow.w, rShow.h, g(0.05)); }
 
     // エラー
     float by = pass.y + pass.h + g(0.55);
@@ -276,6 +327,7 @@ class LoginScreen extends Screen {
     // ログインボタン（黒）
     rLogin.set(fx, by, fw, g(0.65));
     boolean hl = rLogin.hit(mouseX, mouseY) && !busy;
+    if (hl) setCursor(HAND);
     noStroke();
     fill(busy ? GRAY : INK);
     rect(rLogin.x, rLogin.y + (hl ? g(0.0125) : 0), rLogin.w, rLogin.h, g(0.05));
@@ -283,17 +335,20 @@ class LoginScreen extends Screen {
     textFont(fBold);
     textAlign(CENTER, CENTER);
     text(busy ? "ログイン中" + dots() : "ログイン", cx, rLogin.y + rLogin.h / 2 - g(0.0125) + (hl ? g(0.0125) : 0));
+    if (hl) shadeRect(rLogin.x, rLogin.y + g(0.0125), rLogin.w, rLogin.h, g(0.05));
 
     // 新規登録ボタン（白・枠線）
     rSignup.set(fx, by + g(0.85), fw, g(0.65));
     boolean hs = rSignup.hit(mouseX, mouseY);
-    fill(hs ? #F4F4F4 : PAPER);
+    if (hs) setCursor(HAND);
+    fill(PAPER);
     stroke(INK);
     strokeWeight(g(0.01875));
     rect(rSignup.x, rSignup.y, rSignup.w, rSignup.h, g(0.05));
     noStroke();
     fill(INK);
     text("新規登録", cx, rSignup.y + rSignup.h / 2 - g(0.0125));
+    if (hs) shadeRect(rSignup.x, rSignup.y, rSignup.w, rSignup.h, g(0.05));
 
     textFont(fSmall);
     fill(GRAY);
@@ -306,7 +361,7 @@ class LoginScreen extends Screen {
     if (email.hit(mouseX, mouseY)) { focus(email); edit(email); return; }
     if (pass.hit(mouseX, mouseY))  { focus(pass); edit(pass); return; }
     if (rLogin.hit(mouseX, mouseY)) { submit(); return; }
-    if (rSignup.hit(mouseX, mouseY)) { openUrl(WEB_URL); return; }
+    if (rSignup.hit(mouseX, mouseY)) { openUrl(WEB_URL); return; }   // 【Android】ブラウザで開く
   }
 
   void focus(TextField f) {
@@ -359,7 +414,7 @@ public void autoLogin() {
   if (!AUTO_LOGIN) return;
   java.io.File f = sessionFile();
   if (!f.exists()) return;
-  String txt = readTextFile(f);
+  String txt = readTextFile(f);   // 【Android】
   if (txt == null) return;
   String[] s = txt.split("\n");
   if (s.length == 0 || s[0].trim().length() == 0) return;
@@ -401,24 +456,20 @@ class HubScreen extends Screen {
   void draw() {
     if (targets == null) targets = new Screen[]{ chatScreen, memoScreen, aiScreen };
     appear = min(1, appear + 0.05);
-
+    
     // ---- 背景 ----
     fill(PAPER);
     rect(0,0,width, height);
     fill(GREEN, 25);
     rect(0,0,width, height);
 
-    // ---- 上のバー：「！」・設定の歯車 ----
+    // ---- 上のバー：設定の歯車 ----
     fill(GREEN);
     rect(0,0,width, g(1));
-    textFont(fTitle);
-    textAlign(LEFT, CENTER);
-    fill(PAPER);
-    text("！", g(0.225), g(0.5));
-
     // 設定（歯車）
     rGear.set(g(8.175), g(0.25), g(0.55), g(0.55));
     boolean hg = rGear.hit(mouseX, mouseY);
+    if (hg) setCursor(HAND);
     gearSpin += hg ? (PI-gearSpin)*0.2 : (0-gearSpin)*0.2;
     drawGear(rGear.x + g(0.275), rGear.y + g(0.275), g(0.25), gearSpin, hg);
     // ---- 3 つの機能ボタン（すべて Processing の図形で描く） ----
@@ -426,18 +477,30 @@ class HubScreen extends Screen {
     float bh = g(2.5);       // ボタンの高さ
     float gap = g(1);      // ボタンどうしの間隔
     float total = bh * 3 + gap * 2;
-    float areaTop = g(5), areaBottom = height - g(1);   // ボタンを置ける範囲（【Android】下は画面の下端から）
+    float areaTop = g(5), areaBottom = g(15);   // ボタンを置ける範囲
     float y = max(areaTop + g(0.25), (areaTop + areaBottom) / 2 - total / 2);   // 縦方向の中央にそろえる
+
+    // 画面名（上のバーと 1 つ目のボタンのあいだの、空いているところの中央）
+    fill(GREEN, 255 * constrain(appear * 1.7, 0, 1));
+    textFont(fTitle);
+    textSize(g(1));
+    textAlign(CENTER, CENTER);
+    text("-ホーム-", g(4.5), (g(1) + y) / 2);
 
     for (int i = 0; i < 3; i++) {
       float d = constrain(appear * 1.7 - i * 0.18, 0, 1);
       float ease = 1 - pow(1 - d, 3);
       Rect r = rows[i].set((width - bw) / 2, y + (1 - ease) * g(0.225), bw, bh);
       boolean h = r.hit(mouseX, mouseY);
+      if (h) setCursor(HAND);
 
       if (i == 0) drawChatButton(r, h, ease);
       else if (i == 1) drawMemoButton(r, h, ease);
       else drawAIButton(r, h, ease);
+      if (h) {   // ホバー中は黒い透かし（押し込まれた位置に合わせる）
+        float push = mousePressed ? g(0.075) : g(0.0375);
+        shadeRect(r.x + push, r.y + push, r.w, r.h, g(0.2));
+      }
 
       // チャットの未読数（右上の角）
       int unread = (i == 0) ? chat.totalUnread() : 0;
@@ -451,7 +514,7 @@ class HubScreen extends Screen {
   //  ★ 3 つのボタンの見た目
   //  それぞれ担当の人が自由に描き替えてください。
   //    r      … ボタンの位置と大きさ（r.x, r.y, r.w, r.h）
-  //    h      … 指が触れていれば true（【Android】スマホでは押している間だけ）
+  //    h      … マウスが乗っていれば true
   //    ease   … 画面を開いたときの出てくる動き（0 → 1）。透明度などに使う
   //    push   … 押したときの沈み込み（p.x / p.y に足すと押した感じが出る）
   // ============================================================
@@ -464,7 +527,7 @@ class HubScreen extends Screen {
 
     // 画像（data/icon_chat.png）があれば画像を表示。無ければ下の図形で描く
     if (drawIcon(chatImg, ix, iy + bounce, 0, 1, ease)) {
-      buttonText(r, "チャット", "みんなと話す", push, ease);
+      buttonText(r, "チャット", "「！」の瞬間すぐに共有", push, ease);
       buttonArrow(r, h, push, ease);
       return;
     }
@@ -480,7 +543,7 @@ class HubScreen extends Screen {
     triangle(ix - g(0.15), iy + g(0.15), ix - g(0.05), iy + g(0.15), ix - g(0.175), iy + g(0.275));
     fill(INK, 255 * ease);
     for (int k = -1; k <= 1; k++) ellipse(ix + k * g(0.1625), iy - g(0.05) + (k == 0 ? bounce : -bounce), g(0.0875), g(0.0875));
-    buttonText(r, "チャット", "みんなと話す", push, ease);
+    buttonText(r, "チャット", "「！」の瞬間すぐに共有", push, ease);
     buttonArrow(r, h, push, ease);
   }
 
@@ -492,7 +555,7 @@ class HubScreen extends Screen {
 
     // 画像（data/icon_memo.png）があれば画像を表示。無ければ下の図形で描く
     if (drawIcon(memoImg, ix, iy, tilt, 1, ease)) {
-      buttonText(r, "メモ", "驚きを書きとめる", push, ease);
+      buttonText(r, "メモ", "データとして「！」を残す", push, ease);
       buttonArrow(r, h, push, ease);
       return;
     }
@@ -518,7 +581,7 @@ class HubScreen extends Screen {
     rect(-g(0.175), -g(0.3), g(0.0625), g(0.15), g(0.025));   // 左上の「！」
     ellipse(-g(0.14375), -g(0.0875), g(0.0625), g(0.0625));
     popMatrix();
-    buttonText(r, "メモ", "驚きを書きとめる", push, ease);
+    buttonText(r, "メモ", "データとして「！」を残す", push, ease);
     buttonArrow(r, h, push, ease);
   }
 
@@ -531,7 +594,7 @@ class HubScreen extends Screen {
     // 画像（data/icon_AI.png）があれば画像を表示。無ければ下の図形で描く
     // 画像は大きくなりすぎないよう、脈打つ幅を半分にしている
     if (drawIcon(AIImg, ix, iy, 0, 1 + (pulse - 1) * 0.5, ease)) {
-      buttonText(r, "AI", "AIアシスタント（準備中）", push, ease);
+      buttonText(r, "AI", "データとして「！」を残す", push, ease);
       buttonArrow(r, h, push, ease);
       return;
     }
@@ -540,7 +603,7 @@ class HubScreen extends Screen {
     fill(INK, 255 * ease);
     sparkle(ix - g(0.05), iy + g(0.05), g(0.325) * pulse);
     sparkle(ix + g(0.25), iy - g(0.225), g(0.1375) / pulse);
-    buttonText(r, "AI", "AIアシスタント（準備中）", push, ease);
+    buttonText(r, "AI", "データとして「！」を残す", push, ease);
     buttonArrow(r, h, push, ease);
   }
 
@@ -627,7 +690,8 @@ class HubScreen extends Screen {
   }
 }
 
-// 画像を読み込んで表示サイズに縮める
+// 画像を読み込む（data フォルダの logo / icon_chat / icon_memo / icon_AI。無ければ null）
+// 毎フレーム拡大縮小すると重くなるので、読み込んだときに 1 回だけ表示サイズに縮めておく
 void scaleImg(PImage Img, float scw, float sch) {
   if (Img != null) {
     float sc = min(1, min(scw / Img.width, sch / Img.height));   // 画像の比率を変える
@@ -636,8 +700,8 @@ void scaleImg(PImage Img, float scw, float sch) {
 }
 
 void loadImg() {
-  teamLogoImg = loadIfExists("logo");
-  scaleImg(teamLogoImg, g(3), g(2.5));
+  titleLogoImg = loadIfExists("titleLogo");
+  scaleImg(titleLogoImg, g(6), g(3));
   chatImg = loadIfExists("icon_chat");
   scaleImg(chatImg, g(1), g(1));
   memoImg = loadIfExists("icon_memo");
@@ -646,28 +710,79 @@ void loadImg() {
   scaleImg(AIImg, g(1), g(1));
   sendImg = loadIfExists("icon_send");
   scaleImg(sendImg, g(0.9), g(0.9));
+  bangImg = loadIfExists("icon_bang");
+  scaleImg(bangImg, g(0.4), g(0.4));
 }
 
-// 【Android】data フォルダの中身はアプリの中（assets）に入るので、そこにあるか確かめてから読み込む
+// 【Android】data フォルダの画像は、アプリの中（assets）に入る
+//  ・名前の大文字・小文字の違い（icon_chat.PNG など）も見つける
+//  ・Android の BitmapFactory で直接読み込む（うまくいかないときは loadImage でもう一度）
+//  ・一覧が取れなかったときは覚えておかず、次に呼ばれたときにもう一度調べる
 String[] assetList = null;
 PImage loadIfExists(String base) {
+  android.content.res.AssetManager am = null;
   try {
-    if (assetList == null) assetList = getActivity().getAssets().list("");
-  } catch (Exception e) {
-    assetList = new String[0];
+    am = getActivity().getAssets();
+    if (assetList == null || assetList.length == 0) assetList = am.list("");
+  } catch (Throwable e) {
+    assetList = null;
   }
-  String[] exts = {".png", ".jpg", ".jpeg"};
-  for (String e : exts) {
-    for (String a : assetList) {
-      if (a.equals(base + e)) {
-        try {
-          PImage im = loadImage(base + e);
+  String[] exts = {".png", ".jpg", ".jpeg", ".webp"};
+  // 1) assets の中から、名前が合うファイルを探して BitmapFactory で読む
+  if (am != null && assetList != null) {
+    for (String e : exts) {
+      for (String a : assetList) {
+        if (!a.equalsIgnoreCase(base + e)) continue;
+        PImage im = loadAssetImage(am, a, 2048);
+        if (im != null) return im;
+        try {   // 読めなければ Processing の loadImage でも試す
+          im = loadImage(a);
           if (im != null && im.width > 0) return im;
-        } catch (Exception ex) {}
+        } catch (Throwable ex) {}
       }
     }
   }
+  // 2) 一覧が取れなかったときなどは、名前をそのまま loadImage で試す
+  for (String e : exts) {
+    try {
+      PImage im = loadImage(base + e);
+      if (im != null && im.width > 0) return im;
+    } catch (Throwable ex) {}
+  }
   return null;
+}
+
+// assets の画像を読み込んで PImage にする（大きすぎる画像は、長い辺が maxSide くらいになるよう縮める）
+PImage loadAssetImage(android.content.res.AssetManager am, String name, int maxSide) {
+  java.io.InputStream in = null;
+  try {
+    android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+    o.inJustDecodeBounds = true;
+    in = am.open(name);
+    android.graphics.BitmapFactory.decodeStream(in, null, o);
+    in.close();
+    in = null;
+    if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+    int sample = 1;
+    while (max(o.outWidth, o.outHeight) / (sample * 2) >= maxSide) sample *= 2;
+    android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
+    o2.inSampleSize = sample;
+    o2.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;   // 透明な部分もそのまま
+    in = am.open(name);
+    android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeStream(in, null, o2);
+    if (bmp == null) return null;
+    int w = bmp.getWidth(), h = bmp.getHeight();
+    PImage img = createImage(w, h, ARGB);
+    img.loadPixels();
+    bmp.getPixels(img.pixels, 0, w, 0, 0, w, h);
+    img.updatePixels();
+    bmp.recycle();
+    return img;
+  } catch (Throwable e) {
+    return null;
+  } finally {
+    try { if (in != null) in.close(); } catch (Exception e) {}
+  }
 }
 
 // 歯車のアイコン（Processing の図形だけで描く）
@@ -689,6 +804,19 @@ void drawGear(float cx, float cy, float r, float rot, boolean filled) {
   fill(GREEN);
   ellipse(0, 0, r * 0.55, r * 0.55);
   if (filled) { fill(INK, 50); ellipse(0, 0, r * 0.55 - g(1), r * 0.55 - g(1)); }
+  
+  /*
+  if(rot >= HALF_PI) {
+    fill(GREEN, 100);
+    rect(-g(0.5), -g(0.5), g(1), -g(0.5));
+    pushMatrix();
+    scale(-1, -1);
+    textSize(g(0.25)); textAlign(CENTER, CENTER); fill(PAPER);
+    text("設定", g(0.5), g(0.5), -g(1), g(0.5));
+    popMatrix();
+  }
+  */
+  
   popMatrix();
 }
 
@@ -709,6 +837,7 @@ class FeatureScreen extends Screen {
   void drawHeader() {
     rBack.set(0, 0, g(1.2), g(1.274));   // 【Android】指で押しやすいよう、判定を少し広めに
     boolean hb = rBack.hit(mouseX, mouseY);
+    if (hb) setCursor(HAND);
     stroke(INK);
     strokeWeight(g(0.03125));
     float bx = g(0.375) - (hb ? g(0.0375) : 0), by = g(0.681);
@@ -716,6 +845,7 @@ class FeatureScreen extends Screen {
     line(bx, by, bx + g(0.1), by - g(0.1));
     line(bx, by, bx + g(0.1), by + g(0.1));
     noStroke();
+    if (hb) shadeCircle(g(0.5), g(0.68), g(0.7));
     fill(INK);
     textFont(fBold);
     textAlign(CENTER, CENTER);
@@ -737,341 +867,12 @@ class FeatureScreen extends Screen {
     if (rBack.hit(mouseX, mouseY)) go(hubScreen);
   }
 
-  void onBack() { go(hubScreen); }   // 【Android】「戻る」でハブへ
+  void onBack() { go(hubScreen); }   // 【Android】「戻る」でハブへ（PC版の ESC の代わり）
 }
 
-// ------------------------------------------------------------
-//  チャット画面（メンバー全員で 1 つの部屋）
-//  ・相手のメッセージをタップすると「！」のリアクション（もう一度タップで取り消し）
-//  ・下の入力欄をタップすると入力ウィンドウ。入力した文字は入力欄に入るだけで、
-//    紙飛行機（data/icon_send.png）を押したときに送信される
-//  【Android】一覧は指でドラッグしてスクロール。入力欄・一覧の下端は画面の下端に合わせる
-//  機能はすべて ChatAPI.pde の chat.〇〇 を呼ぶだけで動きます
-// ------------------------------------------------------------
-class ChatScreen extends FeatureScreen {
-  volatile String input = "";          // 入力欄の文字（まだ送っていないもの）
-  volatile boolean dialogOpen = false; // 入力ウィンドウが開いている間は true
-  float scroll = 0;
-  int seenVersion = -1;
-  Rect rField = new Rect(), rSend = new Rect();
-  ArrayList<Rect> hitRects = new ArrayList<Rect>();              // 相手の吹き出し（クリックで「！」）
-  ArrayList<ChatMessage> hitMsgs = new ArrayList<ChatMessage>();
-  HashMap<Long, Integer> popAt = new HashMap<Long, Integer>();   // 「！」を押した時刻（弾む演出用）
-  PFont fMsg, fName, fInfo;
-  color bgColor, mineColor;
+// チャット画面（ChatScreen）は ChatScreen.pde タブにあります
 
-  ChatScreen() {
-    super("チャット", "");
-    String base = pickFont();
-    fMsg  = createFont(base, g(0.38), true);   // 本文
-    fName = createFont(base, g(0.3), true);    // 名前・「！」の数
-    fInfo = createFont(base, g(0.24), true);   // 時刻・既読
-    bgColor   = lerpColor(GREEN, PAPER, 0.9);
-    mineColor = lerpColor(GREEN, PAPER, 0.3);
-  }
-
-  void enter() {
-    chat.enterRoom();      // 部屋に入る（開いている間は自動で既読）
-    seenVersion = -1;      // 開いたら一番下へ
-  }
-
-  void leave() {
-    chat.leaveRoom();      // 部屋から出る
-  }
-
-  void draw() {
-    background(bgColor);
-    drawBody();
-    drawHeader();          // メッセージが上に流れても隠れるよう、バーは最後に描く
-  }
-
-  // 上の緑のバー（＜ で戻る）
-  void drawHeader() {
-    noStroke();
-    fill(GREEN);
-    rect(0, 0, width, g(1));
-    rBack.set(0, 0, g(1.2), g(1));
-    boolean hb = rBack.hit(mouseX, mouseY);
-    if (hb) setCursor(HAND);
-    stroke(PAPER);
-    strokeWeight(g(0.06));
-    float bx = g(0.3) - (hb ? g(0.04) : 0);   // 「＜」はバーの縦の中央（0.5マス）にそろえる
-    line(bx + g(0.4), g(0.2), bx, g(0.5));
-    line(bx, g(0.5), bx + g(0.4), g(0.8));
-    noStroke();
-    fill(PAPER);
-    textFont(fName);
-    textAlign(CENTER, CENTER);
-    text("チャット（" + chat.memberCount() + "人）", g(4.5), g(0.48));
-  }
-
-  void drawBody() {
-    ArrayList<ChatMessage> msgs = chat.getMessages();
-    float top = g(1), bottom = height - g(1.7);   // メッセージを並べる範囲（【Android】下は画面の下端から）
-    float maxW = g(5.2);                     // 吹き出しの最大幅
-    float padX = g(0.3), padV = g(0.22);     // 吹き出しの内側の余白
-    float lineH = g(0.52);                   // 1 行の高さ
-    float headH = g(0.6);                    // 相手のメッセージの上の段（アイコンと名前）
-    float gap = g(0.5);                      // メッセージどうしの間隔
-    float reactH = g(0.7);                   // 「！」の札の段
-
-    if (msgs.isEmpty()) {
-      fill(GRAY); textFont(fName); textAlign(CENTER, CENTER);
-      String t = chat.loading ? "読み込み中…" : (chat.lastError.length() > 0 ? chat.lastError : "最初のメッセージを送ってみましょう");
-      text(t, g(0.5), top, g(8), bottom - top);
-    }
-
-    // 1) 高さの計算
-    textFont(fMsg);
-    ArrayList<ArrayList<String>> wrapped = new ArrayList<ArrayList<String>>();
-    float[] blockH = new float[msgs.size()];
-    float total = g(0.4);
-    for (int i = 0; i < msgs.size(); i++) {
-      ChatMessage m = msgs.get(i);
-      ArrayList<String> ls = wrapLines(m.body, maxW - padX * 2);
-      wrapped.add(ls);
-      blockH[i] = (m.mine ? 0 : headH) + ls.size() * lineH + padV * 2 + (chat.reactionCount(m) > 0 ? reactH : 0) + gap;
-      total += blockH[i];
-    }
-    float maxScroll = max(0, total - (bottom - top));
-    if (chat.version != seenVersion) { scroll = maxScroll; seenVersion = chat.version; }   // 新着で一番下へ
-    scroll = constrain(scroll, 0, maxScroll);
-
-    // 2) 描く
-    hitRects.clear();
-    hitMsgs.clear();
-    boolean mouseIn = mouseY > top && mouseY < bottom;
-    // 【Android】clip() は使わない（上はあとで描くバー、下は背景の色で隠す）
-    float y = top + g(0.4) - scroll;
-    for (int i = 0; i < msgs.size(); i++) {
-      ChatMessage m = msgs.get(i);
-      if (y > bottom || y + blockH[i] < top) { y += blockH[i]; continue; }   // 画面の外は描かない
-      ArrayList<String> ls = wrapped.get(i);
-      textFont(fMsg);
-      float tw = 0;
-      for (String l : ls) tw = max(tw, textWidth(l));
-      float bw = tw + padX * 2, bh = ls.size() * lineH + padV * 2;
-      float bx, by;
-      if (m.mine) {
-        bx = g(8.4) - bw;   // 自分：右寄せ
-        by = y;
-      } else {
-        // 相手：左にアイコン、その右に名前
-        drawAvatar(g(0.6), y + g(0.4), g(0.8));
-        fill(INK); textFont(fName); textAlign(LEFT, CENTER);
-        text(fitText(chat.nameOf(m), g(6.5)), g(1.6), y + g(0.3));
-        bx = g(1.55);
-        by = y + headH;
-      }
-
-      boolean hover = !m.mine && mouseIn && mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + bh;
-      if (hover) setCursor(HAND);
-      drawBubble(bx, by, bw, bh, m.mine, m.mine ? mineColor : (hover ? lerpColor(PAPER, GREEN, 0.12) : PAPER));
-      fill(INK); textFont(fMsg); textAlign(LEFT, TOP);
-      for (int j = 0; j < ls.size(); j++) text(ls.get(j), bx + padX, by + padV + j * lineH + g(0.04));
-
-      // 時刻と既読（吹き出しの横）
-      fill(GRAY); textFont(fInfo);
-      String info = m.time;
-      if (m.mine) { int rd = chat.readCount(m); if (rd > 0) info = "既読 " + rd + "\n" + m.time; }
-      textAlign(m.mine ? RIGHT : LEFT, BOTTOM);
-      text(info, m.mine ? bx - g(0.15) : bx + bw + g(0.15), by + bh);
-
-      // 「！」の札（吹き出しの下）
-      int rc = chat.reactionCount(m);
-      Rect pill = null;
-      if (rc > 0) pill = drawReaction(bx, by + bh + g(0.15), rc, chat.reactedByMe(m), popScale(m));
-
-      // 相手のメッセージはクリックで「！」（札をクリックしても同じ）
-      if (!m.mine) {
-        addHit(bx, by, bw, bh, top, bottom, m);
-        if (pill != null) {
-          addHit(pill.x, pill.y, pill.w, pill.h, top, bottom, m);
-          if (mouseIn && pill.hit(mouseX, mouseY)) setCursor(HAND);
-        }
-      }
-      y += blockH[i];
-    }
-    noStroke();
-    fill(bgColor);
-    rect(0, bottom, width, height - bottom);   // 一覧の下にはみ出した分を隠す
-
-    drawInputBar();
-
-    // リアクションのエラー
-    if (millis() - chat.reactErrorAt < 3500) {
-      textFont(fInfo);
-      String e = chat.reactError;
-      float w = min(g(8.4), textWidth(e) + g(0.5)), h = g(0.5);
-      noStroke(); fill(INK, 220);
-      float ty = height - g(2.4);   // 【Android】画面の下端から
-      rect((width - w) / 2, ty, w, h, h / 2);
-      fill(PAPER); textAlign(CENTER, CENTER);
-      text(fitText(e, w - g(0.3)), width / 2, ty + h / 2);
-    }
-  }
-
-  // クリック判定（見えている部分だけ）
-  void addHit(float x, float y, float w, float h, float top, float bottom, ChatMessage m) {
-    float y0 = max(y, top), y1 = min(y + h, bottom);
-    if (y1 <= y0) return;
-    hitRects.add(new Rect().set(x, y0, w, y1 - y0));
-    hitMsgs.add(m);
-  }
-
-  // 下の白い入力欄と紙飛行機
-  void drawInputBar() {
-    float fx = g(0.5), fy = height - g(1.45), fw = g(8.05), fh = g(1.2);   // 【Android】画面の下端から
-    noStroke();
-    fill(INK);
-    rect(fx + g(0.06), fy + g(0.06), fw, fh, fh / 2);   // 影
-    fill(PAPER);
-    rect(fx, fy, fw, fh, fh / 2);
-    rSend.set(fx + fw - g(1.4), fy, g(1.4), fh);
-    rField.set(fx, fy, fw - g(1.4), fh);
-    if (rField.hit(mouseX, mouseY)) setCursor(HAND);
-
-    textFont(fMsg);
-    textAlign(LEFT, CENTER);
-    String shown = input.replace("\n", " ");   // 改行は 1 行に並べて表示
-    while (shown.length() > 0 && textWidth(shown) > rField.w - g(0.8)) shown = shown.substring(1);
-    fill(input.length() == 0 ? GRAY : INK);
-    text(input.length() == 0 ? "メッセージを入力" : shown, fx + g(0.5), fy + fh / 2 - g(0.02));
-
-    // 紙飛行機（送れる文字がないときと送信中は薄くする）
-    boolean ready = input.trim().length() > 0 && !chat.sending;
-    boolean hs = rSend.hit(mouseX, mouseY);
-    if (hs && ready) setCursor(HAND);
-    float px = fx + fw - g(0.75), py = fy + fh / 2;
-    if (sendImg != null) {
-      float sz = g(0.8) * (hs && ready ? 1.1 : 1);
-      float sc = min(sz / sendImg.width, sz / sendImg.height);
-      imageMode(CENTER);
-      tint(255, ready ? 255 : 90);
-      image(sendImg, px, py, sendImg.width * sc, sendImg.height * sc);
-      noTint();
-      imageMode(CORNER);
-    } else {
-      drawPlane(px, py, g(0.42), ready ? (hs ? GREEN : INK) : GRAY);   // 画像がないときは図形で描く
-    }
-  }
-
-  // 吹き出し（自分は右上、相手は左上にしっぽ。右下に黒い影）
-  void drawBubble(float x, float y, float w, float h, boolean mine, color c) {
-    float r = min(g(0.35), h / 2), sh = g(0.05);
-    float[] t = mine
-      ? new float[]{ x + w - g(0.3), y + g(0.12), x + w + g(0.4), y + g(0.3), x + w - g(0.1), y + g(0.55) }
-      : new float[]{ x + g(0.3), y + g(0.12), x - g(0.3), y + g(0.25), x + g(0.1), y + g(0.5) };
-    noStroke();
-    fill(INK);
-    rect(x + sh, y + sh, w, h, r);
-    triangle(t[0] + sh, t[1] + sh, t[2] + sh, t[3] + sh, t[4] + sh, t[5] + sh);
-    fill(c);
-    rect(x, y, w, h, r);
-    triangle(t[0], t[1], t[2], t[3], t[4], t[5]);
-  }
-
-  // 相手のアイコン（丸の中に人のシルエット）
-  void drawAvatar(float cx, float cy, float d) {
-    noStroke();
-    fill(INK);
-    ellipse(cx + g(0.04), cy + g(0.04), d, d);
-    fill(PAPER);
-    stroke(INK);
-    strokeWeight(g(0.03));
-    ellipse(cx, cy, d, d);
-    noFill();
-    ellipse(cx, cy - d * 0.12, d * 0.3, d * 0.3);
-    arc(cx, cy + d * 0.38, d * 0.55, d * 0.6, PI, TWO_PI);
-    noStroke();
-  }
-
-  // 「！」の札。自分が付けていると緑っぽくなる。sc は弾む大きさ
-  Rect drawReaction(float x, float y, int n, boolean byMe, float sc) {
-    textFont(fName);
-    String label = "！" + n;
-    float w = textWidth(label) + g(0.45), h = g(0.55);
-    pushMatrix();
-    translate(x + w / 2, y + h / 2);
-    scale(sc);
-    noStroke();
-    fill(INK);
-    rect(-w / 2 + g(0.04), -h / 2 + g(0.04), w, h, g(0.15));
-    fill(byMe ? lerpColor(GREEN, PAPER, 0.55) : PAPER);
-    rect(-w / 2, -h / 2, w, h, g(0.15));
-    fill(INK);
-    textAlign(CENTER, CENTER);
-    text(label, 0, -g(0.02));
-    popMatrix();
-    return new Rect().set(x, y, w, h);
-  }
-
-  // 「！」を押した直後は札が少し弾む
-  float popScale(ChatMessage m) {
-    Integer t = popAt.get(m.id);
-    if (t == null) return 1;
-    float k = (millis() - t) / 250.0;
-    return k >= 1 ? 1 : 1 + 0.35 * sin(k * PI);
-  }
-
-  // 紙飛行機（送信）
-  void drawPlane(float cx, float cy, float s, color c) {
-    noFill();
-    stroke(c);
-    strokeWeight(g(0.035));
-    beginShape();
-    vertex(cx - s, cy - s * 0.05);
-    vertex(cx + s, cy - s * 0.7);
-    vertex(cx + s * 0.2, cy + s * 0.75);
-    vertex(cx - s * 0.15, cy + s * 0.15);
-    endShape(CLOSE);
-    line(cx - s * 0.15, cy + s * 0.15, cx + s, cy - s * 0.7);
-    line(cx - s * 0.15, cy + s * 0.15, cx - s * 0.15, cy + s * 0.6);
-    noStroke();
-  }
-
-  // 【Android】指でドラッグしてスクロール
-  void mouseDragged() {
-    if (touchMoved) scroll -= dragDY;
-  }
-
-  // 【Android】タップ（指を離したときに呼ばれる）
-  void mousePressed() {
-    super.mousePressed();   // 左上の「＜」でハブへ
-    if (screen != this) return;
-    if (rSend.hit(mouseX, mouseY)) { sendInput(); return; }
-    if (rField.hit(mouseX, mouseY)) { editWithDialog(); return; }
-    for (int i = 0; i < hitRects.size(); i++) {
-      if (hitRects.get(i).hit(mouseX, mouseY)) {
-        ChatMessage m = hitMsgs.get(i);
-        chat.toggleReaction(m);
-        popAt.put(m.id, millis());
-        return;
-      }
-    }
-  }
-
-  // 入力欄の文字を送る（空なら何もしない）
-  void sendInput() {
-    if (input.trim().length() == 0 || chat.sending) return;
-    chat.send(input);
-    input = "";
-  }
-
-  // 入力ウィンドウで文字を入力する。OK を押しても送らず、入力欄に入れるだけ（送信は紙飛行機で）
-  void editWithDialog() {
-    if (dialogOpen) return;
-    dialogOpen = true;
-    new Thread(new Runnable() { public void run() {
-      try {
-        String t = memoAskMultiline("メッセージを入力", input);   // MemoScreen.pde の入力ウィンドウ（キャンセルなら null、空にしたら ""）
-        if (t != null) input = t;
-      } finally {
-        dialogOpen = false;
-      }
-    }}).start();
-  }
-}
+// 【Android】マウスホイールは無いので、各画面の mouseDragged（指でドラッグ）でスクロールする
 
 // 設定画面（名前・メールアドレス・ログアウト）
 class SettingsScreen extends FeatureScreen {
@@ -1098,11 +899,12 @@ class SettingsScreen extends FeatureScreen {
     textFont(fSmall); fill(GRAY);
     text("表示名やアイコンの色は、Web版のプロフィールから変更できます", x, g(4));
 
-    rLogout.set(x, height - g(1.778), w, g(0.65));   // 【Android】画面の下端から約1.8マスの位置
+    rLogout.set(x, g(14.222), w, g(0.65));   // 下から約1.8マスの位置
     boolean h = rLogout.hit(mouseX, mouseY);
+    if (h) setCursor(HAND);
     fill(INK);
     rect(rLogout.x + g(0.0625), rLogout.y + g(0.0625), rLogout.w, rLogout.h, g(0.025));
-    fill(h ? #F2F2F2 : PAPER);
+    fill(PAPER);
     stroke(INK); strokeWeight(g(0.03125));
     rect(rLogout.x, rLogout.y, rLogout.w, rLogout.h, g(0.025));
     noStroke();
@@ -1110,13 +912,16 @@ class SettingsScreen extends FeatureScreen {
     textFont(fBold);
     textAlign(CENTER, CENTER);
     text("ログアウト", rLogout.x + rLogout.w / 2, rLogout.y + rLogout.h / 2 - g(0.0125));
+    if (h) shadeRect(rLogout.x, rLogout.y, rLogout.w, rLogout.h, g(0.025));
 
-    // すべての端末からログアウト（ほかの端末に残ったログインも無効にする）
-    rLogoutAll.set(x, height - g(2.7), w, g(0.6));
+    // すべての端末からログアウト（ほかの PC に残ったログインも無効にする）
+    rLogoutAll.set(x, g(13.3), w, g(0.6));
     boolean h2 = rLogoutAll.hit(mouseX, mouseY);
+    if (h2) setCursor(HAND);
     textFont(fSmall);
     fill(h2 ? INK : GRAY);
     text("すべての端末からログアウト", rLogoutAll.x + rLogoutAll.w / 2, rLogoutAll.y + rLogoutAll.h / 2);
+    if (h2) shadeRect(rLogoutAll.x, rLogoutAll.y, rLogoutAll.w, rLogoutAll.h, g(0.05));
   }
 
   void mousePressed() {
@@ -1136,8 +941,8 @@ String fitText(String s, float maxW) {
 
 // ============================================================
 //  入力欄（白地に黒い下線だけのシンプルな形）
-//  【Android】文字の入力は、タップで開く入力ウィンドウで行う（LoginScreen.edit）
 // ============================================================
+// 【Android】文字の入力は、タップで開く入力ウィンドウで行う（LoginScreen.edit）
 class TextField {
   String label;
   volatile String value = "";
@@ -1152,6 +957,7 @@ class TextField {
   boolean hit(float px, float py) { return px >= x && px <= x + w && py >= y - g(0.325) && py <= y + h; }
 
   void draw() {
+    if (hit(mouseX, mouseY)) setCursor(TEXT);
     textFont(fSmall);
     textAlign(LEFT, BOTTOM);
     fill(focused ? INK : GRAY);
@@ -1174,7 +980,7 @@ class TextField {
     while (shown.length() > 0 && textWidth(shown) > maxW) shown = shown.substring(1);
     if (v.length() == 0) {
       fill(GRAY);
-      text("タップして入力", x + g(0.175), y + h / 2 - g(0.0125));
+      text("タップして入力", x + g(0.175), y + h / 2 - g(0.0125));   // 【Android】
     } else {
       fill(INK);
       text(shown, x + g(0.175), y + h / 2 - g(0.0125));
@@ -1207,7 +1013,7 @@ String signIn(String email, String pass) {
   o.setString("email", email);
   o.setString("password", pass);
   ApiResult r = requestOnce("POST", "/auth/v1/token?grant_type=password", o.toString(), null, false);
-  if (r.status == -1) return "通信できませんでした（" + r.body + "）";   // （ ）の中に原因が出る。INTERNET の許可も確認
+  if (r.status == -1) return "通信できませんでした";
   if (!r.ok()) {
     String m = apiError(r);
     if (m.contains("Invalid login credentials")) return "メールアドレスかパスワードが違います";
@@ -1235,7 +1041,7 @@ boolean applySession(String body) {
     refreshToken = s.getString("refresh_token");
     tokenExpiresAt = System.currentTimeMillis() + s.getInt("expires_in", 3600) * 1000L;
     myId = s.getJSONObject("user").getString("id");
-    if (AUTO_LOGIN) writeTextFile(sessionFile(), refreshToken + "\n" + lastEmail);
+    if (AUTO_LOGIN) writeTextFile(sessionFile(), refreshToken + "\n" + lastEmail);   // 【Android】
     return true;
   } catch (Exception e) {
     return false;
@@ -1259,7 +1065,7 @@ void ensureToken() {
   }
 }
 
-// 【Android】ログイン情報の保存場所：アプリ専用のフォルダ（ほかのアプリからは見えない）
+// ログイン情報の保存場所：【Android】アプリ専用の保存場所（ほかのアプリからは読めない）
 java.io.File sessionFile() {
   return new java.io.File(getActivity().getFilesDir(), "session.txt");
 }
@@ -1308,6 +1114,7 @@ class ApiResult {
 }
 
 // ログインが必要な通信（期限切れなら自動で更新して 1 回だけやり直す）
+// 【Android】通信は必ず別スレッドから呼ぶ（draw() などから直接呼ぶと Android ではエラーになる）
 ApiResult request(String method, String path, String json, String prefer) {
   ensureToken();
   ApiResult r = requestOnce(method, path, json, prefer, true);
@@ -1315,8 +1122,6 @@ ApiResult request(String method, String path, String json, String prefer) {
   return r;
 }
 
-// 【Android】java.net.http は Android に無いので、HttpURLConnection で通信する
-//  ※ 通信は必ず別スレッドから呼ぶ（draw() などから直接呼ぶと Android ではエラーになる）
 ApiResult requestOnce(String method, String path, String json, String prefer, boolean auth) {
   java.net.HttpURLConnection c = null;
   try {
@@ -1673,4 +1478,11 @@ public void onActivityResult(int requestCode, int resultCode, android.content.In
 // ============================================================
 String pickFont() {
   return "SansSerif";
+}
+// 太字（スマホに Roboto-Bold があれば使う。無ければふつうの太さ。日本語の文字はスマホが自動で補う）
+String pickBoldFont() {
+  try {
+    for (String f : PFont.list()) if (f.equals("Roboto-Bold")) return f;
+  } catch (Exception e) {}
+  return pickFont();
 }

@@ -1,14 +1,14 @@
 /**
- *実行前に60行目のapiKeyに自身のgeminiAPIのAPIキーを入れると使えるようになります
+ *82行目にgeminiAPIキーを書き込むことで使用可能
  *
  * ============================================================
  *  AIAPI.pde ― AI（Gemini）との壁打ちチャットの「機能」だけのタブ（見た目は AIScreen.pde）
  * ============================================================
  *  ・Google の Gemini API を使います。APIキーは「使う人が自分のキー」を入れます
- *  ・【Android】APIキーは、AI 画面の「APIキーを設定する」から入力すると、
- *    アプリ専用の保存場所（ほかのアプリからは見えない）の gemini_key.txt に保存されます
- *    ※ 下の apiKey に直接書いた場合は、そのキーが使われます（書いたキーはアプリの中に入るので、
- *      アプリ（APK）を人に渡すと、キーも一緒に渡ります）
+ *  ・APIキーはスケッチには書きません。【Android】アプリ専用の保存場所（getFilesDir）に保存します
+ *        gemini_key.txt（性格は ai_mode.txt）
+ *    （アプリを消すと一緒に消えます。ほかのアプリからは読めません）
+ *    → AI 画面の「APIキーを設定する」から入力できます
  *  ・通信は裏側（別スレッド）で行うので、画面は止まりません
  *  ・直近の会話（AI_MAX_HISTORY 件）を一緒に送るので、話の流れを覚えて答えます
  *
@@ -19,6 +19,9 @@
  *    ai.getMessages()       会話の一覧（古い → 新しい）
  *    ai.thinking            AI が考えている間は true
  *    ai.reset()             会話をリセット（AI も話の流れを忘れる）
+ *    ai.getMode()           いまの性格（0 = エージェント / 1 = 先生 / 2 = 講師）
+ *    ai.setMode(番号)        性格を切り替える（このスマホに保存され、次に起動しても同じ）
+ *  【Android】保存場所・ファイルの読み書きを Android 用に変えています（通信は前から HttpURLConnection）
  * ============================================================
  */
 
@@ -27,9 +30,27 @@ AIService ai = new AIService();
 // ===================== ★ AI の設定 =====================
 final String AI_MODEL = "gemini-3.5-flash-lite";   // 使うモデル（エラーになるときは Google AI Studio で名前を確認）
 final int    AI_MAX_HISTORY = 10;                  // 一緒に送る直近の会話の数（自分＋AI の合計）
-final String AI_SYSTEM_PROMPT =
-  "あなたは創造的な壁打ち相手です。これまでの会話の流れを踏まえ、相手の考えを整理し、簡潔に答えたあと、視点を広げる質問を1つ返してください。"
-  + "スマホやパソコンの小さな画面で読むので、マークダウン記法（**や#など）は使わず、短い段落のプレーンテキストで答えてください。";
+// どの性格でも共通の指示（会話の流れ）
+final String AI_SYSTEM_PROMPT = "これまでの会話の流れを踏まえて答えてください。";
+// どの性格でも共通の指示（書き方）
+final String AI_FORMAT_RULE =
+  "スマホやパソコンの小さな画面で読むので、マークダウン記法（**や#など）は使わず、短い段落のプレーンテキストで答えてください。";
+
+// ---------- ★ AI の性格（右上の「⋮」メニューで選べる） ----------
+final String[] AI_MODE_NAMES = {"エージェントモード", "先生モード", "初恋の近所のお兄さんモード"};
+final String[] AI_MODE_DESCS = {"答えを率直に返す", "その都度ヒントを出して導く", "最小限のヒントで考える力を養う"};
+final String[] AI_MODE_PROMPTS = {
+  // エージェントモード：答えを率直に
+  "あなたは有能なアシスタントです。質問や相談には、結論から率直かつ具体的に答えてください。"
+  + "答えや手順をそのまま示してかまいません。余計な前置きや、質問の返しはしないでください。",
+  // 先生モード：その都度ヒント
+  "あなたは親切な先生です。答えをすぐに全部は言わず、相手が自分で一歩ずつ進められるよう、その都度ヒントを出して導いてください。"
+  + "相手が詰まっているようなら、前より一段具体的なヒントを出してください。相手が考えた内容は具体的にほめてください。",
+  // 初恋の近所のお兄さんモード：最小限のヒントだけ
+  "あなたは考える力を育てる講師です。答えや解き方そのものは教えず、考えるきっかけになる最小限のヒントか問いかけを1つだけ返してください。"
+  + "相手が答えを求めても、強めの口調で突き放してください。語尾はすべて「だぜ。」でお願いします。問いに対する答えを導き出したら「よしよし。偉いぞ。」と返してください。"
+};
+final int AI_DEFAULT_MODE = 1;   // 最初は先生モード
 // ======================================================
 
 // ---------- 会話の 1 件 ----------
@@ -39,6 +60,7 @@ class AIMessage {
   String time;        // 表示用の時刻 "15:42"
   boolean error;      // エラーのお知らせなら true（AI の答えではない）
   float anim = 0;     // 演出用の自由な変数（新しいものは 0 から）
+  int mode = -1;      // AI の答えなら、答えたときの性格（アイコンの切り替えに使う。-1 = 指定なし）
 
   AIMessage(boolean mine, String text, boolean error) {
     this.mine = mine;
@@ -57,8 +79,9 @@ class AIService {
   private final Object lock = new Object();
   private ArrayList<AIMessage> messages = new ArrayList<AIMessage>();   // 画面に出す会話
   private JSONArray history = new JSONArray();                          // AI に送る会話（直近だけ）
-  private volatile String apiKey = null;                                //自身のgeminiAPIのAPIキーをここに入れる
+  private volatile String apiKey = null;                                // 使う場合は自分でここにgeminiAPIを書いてください
   private volatile int generation = 0;                                  // リセットするたびに +1
+  private volatile int mode = -1;                                       // AI の性格（-1 = まだファイルを読んでいない）
 
   // ================= APIキー =================
 
@@ -71,8 +94,7 @@ class AIService {
     if (apiKey == null) {
       apiKey = "";
       try {
-        java.io.File f = keyFile();
-        String txt = readTextFile(f);   // 【Android】メインタブの readTextFile を使う
+        String txt = readTextFile(keyFile());   // 【Android】メインタブの readTextFile を使う
         if (txt != null) apiKey = txt.trim();
       } catch (Exception e) {}
     }
@@ -84,9 +106,7 @@ class AIService {
     if (key == null) return;
     String k = key.trim();
     if (k.length() == 0) return;
-    try {
-      writeTextFile(keyFile(), k);   // 【Android】メインタブの writeTextFile を使う
-    } catch (Exception e) {}
+    writeTextFile(keyFile(), k);   // 【Android】メインタブの writeTextFile を使う
     apiKey = k;
   }
 
@@ -94,6 +114,39 @@ class AIService {
   void clearKey() {
     try { keyFile().delete(); } catch (Exception e) {}
     apiKey = "";
+  }
+
+  // ================= 性格 =================
+
+  // 【Android】アプリ専用の保存場所
+  java.io.File modeFile() {
+    return new java.io.File(getActivity().getFilesDir(), "ai_mode.txt");
+  }
+
+  /** いまの性格（0 = エージェント / 1 = 先生 / 2 = 講師） */
+  int getMode() {
+    if (mode < 0) {
+      int m = AI_DEFAULT_MODE;
+      try {
+        String txt = readTextFile(modeFile());   // 【Android】
+        if (txt != null && txt.trim().length() > 0) m = Integer.parseInt(txt.trim());
+      } catch (Exception e) {}
+      mode = (m >= 0 && m < AI_MODE_NAMES.length) ? m : AI_DEFAULT_MODE;
+    }
+    return mode;
+  }
+
+  /** 性格を切り替える（次に送るメッセージから反映。会話の一覧にお知らせを出す） */
+  void setMode(int m) {
+    if (m < 0 || m >= AI_MODE_NAMES.length || m == getMode()) return;
+    mode = m;
+    writeTextFile(modeFile(), str(m));   // 【Android】
+    addMessage(new AIMessage(false, AI_MODE_NAMES[m] + "に切り替えました", true));
+  }
+
+  /** AI に渡す指示（共通の指示 ＋ 性格 ＋ 書き方） */
+  String systemPrompt() {
+    return AI_SYSTEM_PROMPT + AI_MODE_PROMPTS[getMode()] + AI_FORMAT_RULE;
   }
 
   // ================= 会話 =================
@@ -112,6 +165,7 @@ class AIService {
     addMessage(new AIMessage(true, t, false));
     thinking = true;
     final int gen = generation;
+    final int md = getMode();   // 送ったときの性格（答えのアイコンに使う）
     new Thread(new Runnable() { public void run() {
       String reply = null, err = null;
       try {
@@ -120,7 +174,11 @@ class AIService {
         err = e.getMessage();
       }
       if (gen != generation) return;   // 途中でリセットされたら捨てる
-      if (reply != null) addMessage(new AIMessage(false, reply, false));
+      if (reply != null) {
+        AIMessage a = new AIMessage(false, reply, false);
+        a.mode = md;   // あとで性格を切り替えても、この答えのアイコンは変わらない
+        addMessage(a);
+      }
       else addMessage(new AIMessage(false, err != null ? err : "エラーが起きました", true));
       thinking = false;
     }}).start();
@@ -180,7 +238,7 @@ class AIService {
     }
 
     JSONObject sysPart = new JSONObject();
-    sysPart.setString("text", AI_SYSTEM_PROMPT);
+    sysPart.setString("text", systemPrompt());   // いまの性格に合わせた指示
     JSONArray sysParts = new JSONArray();
     sysParts.append(sysPart);
     JSONObject sys = new JSONObject();
