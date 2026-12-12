@@ -5,9 +5,15 @@
  *  ・見た目（描画）は一切含みません。画面は ChatScreen で自由に作ってください。
  *  ・ログインすると自動で動き出し（chat.start()）、ログアウトで止まります。
  *  ・通信は裏側（別スレッド）で行うので、draw() の中から呼んでも画面は止まりません。
- *  ・事前に Supabase で group_chat.sql を 1 回実行しておく必要があります。
+ *  ・メッセージは、なかまSNS（Web版）のタイムラインの「投稿」と共通です（posts テーブル）。
+ *    Web版で投稿するとアプリのチャットに出て、アプリで送るとWeb版の投稿になります。
+ *  ・「！」は Web版の「いいね」と共通です（likes テーブル）。
+ *  ・Web版の投稿の画像は、一度ダウンロードしたらこのスマホに保存し、次からはそれを使います
+ *        【Android】アプリ専用のキャッシュフォルダ（getCacheDir）\chat_images\
+ *        （スマホの空き容量が少なくなると、Android が自動で消すことがあります。そのときはもう一度ダウンロードします）
+ *    （同じ画像をサーバーから何度も読み込まないので、無料枠の通信量を節約できます）
  *  ・使い方の一覧は CHAT_API.md を見てください。
- *  ・【Android】時刻の読み取りと入力ウィンドウを Android 用に変えています（ほかは PC 版と同じ）
+ *  ・【Android】時刻の読み取り・入力ウィンドウ・画像のダウンロードと保存を Android 用に変えています
  *
  *  よく使うもの:
  *    chat.enterRoom() / chat.leaveRoom()   部屋に入る / 出る（入っている間は自動で既読）
@@ -18,7 +24,7 @@
  *    chat.totalUnread()        未読の数
  *    chat.readCount(msg)       そのメッセージを読んだ人の数（自分と送り主を除く）
  *    chat.getMembers()         メンバー一覧（自分も含む）
- *    chat.toggleReaction(msg)  相手のメッセージに「！」を付ける／取り消す（chat_reactions.sql が必要）
+ *    chat.toggleReaction(msg)  相手のメッセージに「！」を付ける／取り消す（Web版の「いいね」と共通）
  *    chat.reactionCount(msg)   そのメッセージに付いた「！」の数
  *    chat.reactedByMe(msg)     自分が「！」を付けているか
  * ============================================================
@@ -47,11 +53,18 @@ class ChatMessage {
   String date = "";   // 表示用の日付 "2026年12月6日"
   String dateKey = "";// 日付が変わったか判定する用 "2026-12-06"
   float anim = 0;     // 演出用の自由な変数（新着は 0、最初から読み込んだ分は 1）
+  String imagePath = null;             // Web版で付けた画像の保存場所（無ければ null）
+  boolean imageOnly = false;           // 画像だけの投稿なら true（body は「（画像の投稿）」）
+  volatile PImage thumb = null;        // 吹き出しに出す小さい画像（loadChatImage で用意）
+  volatile PImage full = null;         // 元の大きさの画像（クリックで拡大表示）
+  volatile boolean imgLoading = false, imgFailed = false;
 
   ChatMessage(JSONObject o, String me) {
     id = o.getLong("id");
     senderId = o.getString("sender_id");
-    body = o.getString("body");
+    body = o.getString("body", "");
+    if (!o.isNull("image_path")) imagePath = o.getString("image_path");
+    if (body.length() == 0 && imagePath != null) { body = "（画像の投稿）"; imageOnly = true; }   // Web版の画像だけの投稿
     createdAt = o.getString("created_at");
     mine = senderId.equals(me);
     // 【Android】java.time の代わりに Calendar で、スマホの時刻の設定に合わせて表示する
@@ -94,7 +107,7 @@ class ChatService {
   private volatile boolean inRoom = false;
   private volatile long myLastRead = 0;
   private java.util.concurrent.ConcurrentLinkedQueue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<String>();
-  private final String COLS = "id,sender_id,body,created_at";
+  private final String COLS = "id,sender_id:author_id,body,created_at,image_path";   // Web版の投稿（posts）。author_id を sender_id として受け取る
 
   // ================= 使う側の関数 =================
 
@@ -237,11 +250,11 @@ class ChatService {
       ApiResult r;
       if (add) {
         JSONObject o = new JSONObject();
-        o.setLong("message_id", msg.id);
+        o.setLong("post_id", msg.id);
         o.setString("user_id", myId);
-        r = request("POST", "/rest/v1/chat_reactions", o.toString(), "return=minimal");
+        r = request("POST", "/rest/v1/likes", o.toString(), "return=minimal");
       } else {
-        r = request("DELETE", "/rest/v1/chat_reactions?message_id=eq." + msg.id + "&user_id=eq." + myId, null, null);
+        r = request("DELETE", "/rest/v1/likes?post_id=eq." + msg.id + "&user_id=eq." + myId, null, null);
       }
       synchronized (lock) {
         reactPending.remove(msg.id);
@@ -251,7 +264,7 @@ class ChatService {
         }
       }
       if (!r.ok()) {
-        reactError = "「！」を付けられませんでした（chat_reactions.sql を実行したか確認してください）";
+        reactError = "「！」を付けられませんでした";
         reactErrorAt = millis();
       }
     }});
@@ -264,13 +277,13 @@ class ChatService {
       if (messages.isEmpty()) return;
       oldest = messages.get(0).id;
     }
-    ApiResult r = request("GET", "/rest/v1/chat_reactions?select=message_id,user_id&message_id=gte." + oldest, null, null);
+    ApiResult r = request("GET", "/rest/v1/likes?select=post_id,user_id&post_id=gte." + oldest, null, null);
     if (!r.ok()) return;
     JSONArray a = parseJSONArray(r.body);
     HashMap<Long, java.util.HashSet<String>> map = new HashMap<Long, java.util.HashSet<String>>();
     for (int i = 0; i < a.size(); i++) {
       JSONObject o = a.getJSONObject(i);
-      long id = o.getLong("message_id");
+      long id = o.getLong("post_id");
       java.util.HashSet<String> s = map.get(id);
       if (s == null) { s = new java.util.HashSet<String>(); map.put(id, s); }
       s.add(o.getString("user_id"));
@@ -305,9 +318,9 @@ class ChatService {
   private void firstLoad() {
     loadMembersNow();
     loadReads();
-    ApiResult r = request("GET", "/rest/v1/group_messages?select=" + COLS + "&order=id.desc&limit=100", null, null);
+    ApiResult r = request("GET", "/rest/v1/posts?select=" + COLS + "&order=id.desc&limit=100", null, null);
     if (!r.ok()) {
-      fail("チャットを読み込めませんでした。group_chat.sql を実行したか確認してください", r);
+      fail("チャットを読み込めませんでした", r);
       loading = false;
       return;
     }
@@ -378,9 +391,9 @@ class ChatService {
     String text;
     while ((text = queue.poll()) != null) {
       JSONObject o = new JSONObject();
-      o.setString("sender_id", myId);
+      o.setString("author_id", myId);
       o.setString("body", text);
-      ApiResult r = request("POST", "/rest/v1/group_messages?select=" + COLS, o.toString(), "return=representation");
+      ApiResult r = request("POST", "/rest/v1/posts?select=" + COLS, o.toString(), "return=representation");
       if (!r.ok()) { fail("送信できませんでした", r); continue; }
       try {
         JSONArray a = parseJSONArray(r.body);
@@ -419,7 +432,7 @@ class ChatService {
     while (running) {
       try {
         if (myId != null && !loading) {
-          ApiResult r = request("GET", "/rest/v1/group_messages?select=" + COLS + "&id=gt." + latestId() + "&order=id.asc&limit=200", null, null);
+          ApiResult r = request("GET", "/rest/v1/posts?select=" + COLS + "&id=gt." + latestId() + "&order=id.asc&limit=200", null, null);
           if (r.ok()) {
             JSONArray a = parseJSONArray(r.body);
             if (a.size() > 0) addMessages(a, true);
@@ -435,6 +448,89 @@ class ChatService {
       }
     }
   }
+}
+
+// ---------- 投稿の画像（一度ダウンロードしたら、このパソコンに保存して使い回す） ----------
+
+java.util.concurrent.ExecutorService chatImagePool = java.util.concurrent.Executors.newFixedThreadPool(2);   // 同時に 2 枚まで
+
+// 保存場所：【Android】アプリ専用のキャッシュフォルダ\chat_images\
+java.io.File chatImageCacheFile(String path) {
+  String name = path.replaceAll("[^0-9A-Za-z._-]", "_");
+  return new java.io.File(getActivity().getCacheDir(), "chat_images" + java.io.File.separator + name);
+}
+
+/** 投稿の画像を用意する（draw() から毎回呼んでOK。用意できると msg.thumb / msg.full に入る）
+ *  maxW × maxH … 吹き出しに出す大きさの上限 */
+void loadChatImage(final ChatMessage m, final float maxW, final float maxH) {
+  if (m.imagePath == null || m.thumb != null || m.imgLoading || m.imgFailed) return;
+  m.imgLoading = true;
+  chatImagePool.submit(new Runnable() { public void run() {
+    try {
+      java.io.File f = chatImageCacheFile(m.imagePath);
+      if (!f.exists() && !downloadChatImage(m.imagePath, f)) { m.imgFailed = true; return; }   // 保存してなければダウンロード
+      PImage im = loadImageFile(f, 1600);   // 【Android】MemoAPI.pde の関数。大きな写真でも落ちないよう、縮めて読む
+      if (im == null || im.width <= 0) { f.delete(); m.imgFailed = true; return; }
+      PImage t = im.get();                  // 【Android】copy() の代わりに get() でコピー
+      float sc = min(1, min(maxW / im.width, maxH / im.height));
+      if (sc < 1) t.resize(max(1, round(im.width * sc)), max(1, round(im.height * sc)));   // 毎フレーム縮めないよう 1 回だけ
+      m.full = im;
+      m.thumb = t;
+    } catch (Exception e) {
+      m.imgFailed = true;
+    } finally {
+      m.imgLoading = false;
+    }
+  }});
+}
+
+// Supabase の Storage（images）から画像をダウンロードして dest に保存する。成功なら true
+// 【Android】java.net.http の代わりに HttpURLConnection、java.nio.file の代わりに FileOutputStream と renameTo
+boolean downloadChatImage(String path, java.io.File dest) {
+  try {
+    StringBuilder enc = new StringBuilder();
+    for (String seg : path.split("/")) {
+      if (enc.length() > 0) enc.append('/');
+      enc.append(java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20"));
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+      ensureToken();
+      String token = accessToken;
+      if (token == null) return false;
+      java.net.HttpURLConnection conn = null;
+      try {
+        conn = (java.net.HttpURLConnection) new java.net.URL(SUPABASE_URL + "/storage/v1/object/authenticated/images/" + enc).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(30000);
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("apikey", SUPABASE_KEY);
+        conn.setRequestProperty("Authorization", "Bearer " + token);
+        int code = conn.getResponseCode();
+        if (code == 401 && attempt == 0 && refreshSession()) continue;   // ログインの期限切れなら 1 回だけやり直す
+        if (code < 200 || code >= 300) return false;
+        dest.getParentFile().mkdirs();
+        java.io.File tmp = new java.io.File(dest.getPath() + ".tmp");
+        java.io.InputStream in = conn.getInputStream();
+        java.io.OutputStream out = new java.io.FileOutputStream(tmp);
+        try {
+          byte[] buf = new byte[8192];
+          int n;
+          while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        } finally {
+          try { in.close(); } catch (Exception e) {}
+          try { out.close(); } catch (Exception e) {}
+        }
+        if (!tmp.renameTo(dest)) {
+          dest.delete();
+          if (!tmp.renameTo(dest)) { tmp.delete(); return false; }
+        }
+        return true;
+      } finally {
+        if (conn != null) conn.disconnect();
+      }
+    }
+  } catch (Exception e) {}
+  return false;
 }
 
 // ---------- 小さな道具（どの画面からでも使えます） ----------

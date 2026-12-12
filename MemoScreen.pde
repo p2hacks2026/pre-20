@@ -7,7 +7,8 @@
  *  ・右下の「＋」：テキスト／フォルダを追加（フォルダは 3 重まで）
  *  ・右上の「⋮」：メニュー
  *      テキスト・フォルダを開いているとき … 編集・削除
- *      テキストを開いているとき           … 挿入
+ *      テキストを開いているとき           … 挿入・チャットへ・AIへ
+ *        （チャットへ／AIへ：本文の文章だけを、その入力欄に貼り付ける。送信はしない）
  *      フォルダ（一番上も含む）のとき     … 絞込み・ソート
  *      いつでも                           … 検索
  *  ・メモはこのスマホの中に保存されます（Supabase は使いません。MemoAPI.pde を参照）
@@ -39,6 +40,7 @@ class MemoScreen extends Screen {
   volatile boolean pendingBack = false;
   float scroll = 0, maxScroll = 0;
   PImage viewerImg = null;             // 画像を拡大表示しているとき
+  float fabAngle = 0;                  // 右下の＋の回転（開くと × までなめらかに回る）
 
   // ---- 一覧の検索・絞込み・ソート ----
   volatile String listQuery = "";
@@ -175,9 +177,11 @@ class MemoScreen extends Screen {
     line(bx + g(0.4), g(0.25), bx, g(0.5));
     line(bx, g(0.5), bx + g(0.4), g(0.75));
     noStroke();
+    if (hb) shadeCircle(g(0.5), g(0.5), g(0.8));   // 触れている間は黒い透かし
 
     rMenuBtn.set(g(8), 0, g(1), g(1));
-    if (rMenuBtn.hit(mouseX, mouseY)) setCursor(HAND);
+    boolean hm = rMenuBtn.hit(mouseX, mouseY) && viewerImg == null;
+    if (hm) setCursor(HAND);
     if (menuOpen) {
       // 開いている場所の名前
       fill(255, 70);
@@ -197,6 +201,7 @@ class MemoScreen extends Screen {
       fill(PAPER);
       for (int k = -1; k <= 1; k++) ellipse(g(8.475), g(0.5) + k * g(0.25), g(0.16), g(0.16));
     }
+    if (hm) shadeCircle(g(8.45), g(0.5), g(0.8));
   }
 
   String placeText() {
@@ -264,7 +269,7 @@ class MemoScreen extends Screen {
       if (y > height || y + cardH < g(1)) continue;
       MemoItem it = list.get(i);
       Rect r = new Rect().set(x, y, g(7.975), cardH);
-      boolean h = !blocked && r.hit(mouseX, mouseY) && mouseY > g(1.5);
+      boolean h = !blocked && !touchMoved && r.hit(mouseX, mouseY) && mouseY > g(1.5);   // 【Android】スクロール中は透かしを出さない
       if (h) setCursor(HAND);
       drawCard(it, x, y, h);
       cardRects.add(r);
@@ -339,7 +344,7 @@ class MemoScreen extends Screen {
   void drawCard(MemoItem it, float x, float y, boolean hover) {
     float w = g(7.975), h = g(2), sh = g(0.05);
     color c = it.col();
-    color bg = lerpColor(c, PAPER, hover ? 0.8 : 0.88);
+    color bg = lerpColor(c, PAPER, 0.88);
     noStroke();
     if (it.isFolder()) {
       float tabW = g(2), tabH = g(0.5), r = g(0.3);
@@ -377,6 +382,15 @@ class MemoScreen extends Screen {
     textAlign(LEFT, CENTER);
     String tl = it.tags.isEmpty() ? "タグなし" : it.tagLine();
     text(fitText(": " + tl, w - g(1.3)), x + g(0.85), y + g(1.66));
+    // 触れている間は黒い透かし（カードの形に合わせる）
+    if (hover) {
+      if (it.isFolder()) {
+        shadeRect(x, y, g(2), g(0.5), 0);
+        shadeRect(x, y + g(0.5), w, h - g(0.5), 0, 0, g(0.3), g(0.3));
+      } else {
+        shadeRect(x, y, w, h, 0);
+      }
+    }
   }
 
   void drawTagIcon(float cx, float cy, color c) {
@@ -408,25 +422,28 @@ class MemoScreen extends Screen {
     noStroke();
     fill(INK);
     ellipse(cx + g(0.06), cy + g(0.06), d, d);
-    fill(h ? lerpColor(hc, PAPER, 0.15) : hc);
+    fill(hc);
     ellipse(cx, cy, d, d);
+    // ＋ を回して × にする（開くと 135°、閉じると 0° へ、歯車と同じようにイージング）
+    float target = addOpen ? 3 * QUARTER_PI : 0;
+    fabAngle += (target - fabAngle) * 0.2;
+    pushMatrix();
+    translate(cx, cy);
+    rotate(fabAngle);
     stroke(PAPER);
     strokeWeight(g(0.07));
-    float s = g(0.35);
-    if (addOpen) {
-      line(cx - s, cy - s, cx + s, cy + s);
-      line(cx + s, cy - s, cx - s, cy + s);
-    } else {
-      line(cx - s, cy, cx + s, cy);
-      line(cx, cy - s, cx, cy + s);
-    }
+    float s = g(0.4);
+    line(-s, 0, s, 0);
+    line(0, -s, 0, s);
+    popMatrix();
     noStroke();
+    if (h) shadeCircle(cx, cy, d);
   }
 
   void drawAddOption(Rect r, String label, boolean folder, boolean enabled, color hc) {
     boolean h = enabled && r.hit(mouseX, mouseY);
     if (h) setCursor(HAND);
-    color c = enabled ? (h ? lerpColor(hc, PAPER, 0.15) : hc) : lerpColor(hc, #999999, 0.7);
+    color c = enabled ? hc : lerpColor(hc, #999999, 0.7);
     noStroke();
     fill(INK);
     rect(r.x + g(0.06), r.y + g(0.06), r.w, r.h);
@@ -450,6 +467,7 @@ class MemoScreen extends Screen {
     textFont(fCardTitle);
     textAlign(LEFT, CENTER);
     text(label, r.x + g(1.4), iy - g(0.03));
+    if (h) shadeRect(r.x, r.y, r.w, r.h, 0);
   }
 
   // ============================================================
@@ -530,6 +548,13 @@ class MemoScreen extends Screen {
         drawFileBlock(r.b, y0, c);
       }
     }
+    // 文章に指が触れている間は、その段落（タップで編集する範囲）に黒い透かし（スクロール中は出さない）
+    MemoRow hr = (!touchMoved && mousePressed && !menuOpen && viewerImg == null && mouseY > top && !overTrack(mouseX, mouseY) && !overDelete()) ? rowAt(mouseY) : null;
+    if (hr != null && !hr.file) {
+      int first = hr.start, last = hr.start;
+      for (MemoRow r : rows) if (r.b == hr.b) { first = min(first, r.start); last = max(last, r.start); }
+      shadeRect(lineL, top + first * rowH - scroll, lineR - lineL, (last - first + 1) * rowH, 0);
+    }
     drawScrollbar();
 
     // 何も書いていないとき
@@ -542,6 +567,11 @@ class MemoScreen extends Screen {
 
     // 本文の上ではカーソルを変える
     if (!menuOpen && viewerImg == null && mouseY > top && rowAt(mouseY) != null) setCursor(HAND);
+  }
+
+  boolean overDelete() {
+    for (Rect r : delRects) if (r.hit(mouseX, mouseY)) return true;
+    return false;
   }
 
   int countIn(String s, String q) {
@@ -587,6 +617,8 @@ class MemoScreen extends Screen {
   void drawImageBlock(MemoBlock b, float x, float y, color c) {
     if (b.img != null) {
       image(b.img, x, y);
+      boolean hv = mouseX >= x && mouseX <= x + b.img.width && mouseY >= y && mouseY <= y + b.img.height;
+      if (hv && !touchMoved && !menuOpen && viewerImg == null) shadeRect(x, y, b.img.width, b.img.height, 0);   // タップで拡大できる
       drawDeleteButton(b, x + b.img.width - g(0.3), y + g(0.3), true);   // 【Android】マウスを乗せられないので常に表示
       return;
     }
@@ -619,8 +651,9 @@ class MemoScreen extends Screen {
     float x = g(0.3), y = y0 + g(0.15), w = g(8.35), h = g(0.7);
     boolean hv = mouseY > y && mouseY < y + h && !menuOpen;
     noStroke();
-    fill(lerpColor(c, PAPER, hv ? 0.55 : 0.7));
+    fill(lerpColor(c, PAPER, 0.7));
     rect(x, y, w, h, g(0.1));
+    if (hv) shadeRect(x, y, w, h, g(0.1));
     // ファイルのアイコン
     float ix = x + g(0.4), iy = y + h / 2, s = g(0.2);
     fill(c);
@@ -703,17 +736,20 @@ class MemoScreen extends Screen {
       float px = rPrev.x + rPrev.w / 2, nx = rNext.x + rNext.w / 2, cy = y + h / 2, s = g(0.1);
       triangle(px - s, cy + s * 0.6, px + s, cy + s * 0.6, px, cy - s * 0.7);
       triangle(nx - s, cy - s * 0.6, nx + s, cy - s * 0.6, nx, cy + s * 0.7);
-      if (rPrev.hit(mouseX, mouseY) || rNext.hit(mouseX, mouseY)) setCursor(HAND);
+      if (rPrev.hit(mouseX, mouseY)) { setCursor(HAND); shadeRect(rPrev.x, rPrev.y, rPrev.w, rPrev.h, g(0.1)); }
+      if (rNext.hit(mouseX, mouseY)) { setCursor(HAND); shadeRect(rNext.x, rNext.y, rNext.w, rNext.h, g(0.1)); }
     }
     // ×（解除）
     rBannerClose.set(x + w - g(0.5), y, g(0.5), h);
-    if (rBannerClose.hit(mouseX, mouseY)) setCursor(HAND);
+    boolean hc2 = rBannerClose.hit(mouseX, mouseY);
+    if (hc2) setCursor(HAND);
     stroke(GRAY);
     strokeWeight(g(0.03));
     float cx = rBannerClose.x + rBannerClose.w / 2, cy = y + h / 2, s = g(0.08);
     line(cx - s, cy - s, cx + s, cy + s);
     line(cx + s, cy - s, cx - s, cy + s);
     noStroke();
+    if (hc2) shadeRect(rBannerClose.x, rBannerClose.y, rBannerClose.w, rBannerClose.h, g(0.21));
   }
 
   String filterText() {
@@ -733,7 +769,7 @@ class MemoScreen extends Screen {
     boolean opened = current() != null;
     if (opened) m.add("編集");
     m.add("検索");
-    if (inText()) m.add("挿入");
+    if (inText()) { m.add("挿入"); m.add("チャットへ"); m.add("AIへ"); }
     if (!inText()) { m.add("絞込み"); m.add("ソート"); }
     if (opened) m.add("削除");
     return m;
@@ -753,7 +789,7 @@ class MemoScreen extends Screen {
       boolean h = r.hit(mouseX, mouseY);
       if (h) setCursor(HAND);
       boolean del = id.equals("削除");
-      color bg = del ? lerpColor(MEMO_RED, PAPER, h ? 0.7 : 0.8) : (h ? lerpColor(hc, PAPER, 0.15) : hc);
+      color bg = del ? lerpColor(MEMO_RED, PAPER, 0.8) : hc;
       color fg = del ? MEMO_RED : PAPER;
       noStroke();
       fill(bg);
@@ -771,6 +807,7 @@ class MemoScreen extends Screen {
       if (tw > maxW) textSize(g(0.48) * maxW / tw);   // 長い名前は小さくして収める
       textAlign(CENTER, CENTER);
       text(id, r.x + g(1.85), r.y + ih / 2 - g(0.03));
+      if (h) shadeRect(r.x, r.y, r.w, r.h, 0);   // 触れている間は黒い透かし
       menuRects.add(r);
       menuIds.add(id);
     }
@@ -805,6 +842,18 @@ class MemoScreen extends Screen {
       line(cx - s, cy + s * 0.3, cx - s, cy + s);
       line(cx - s, cy + s, cx + s, cy + s);
       line(cx + s, cy + s, cx + s, cy + s * 0.3);
+    } else if (id.equals("チャットへ")) {
+      rect(cx - s, cy - s * 0.75, s * 2, s * 1.3, g(0.08));   // 吹き出し
+      line(cx - s * 0.45, cy + s * 0.55, cx - s * 0.7, cy + s);
+      line(cx - s * 0.7, cy + s, cx - s * 0.05, cy + s * 0.55);
+    } else if (id.equals("AIへ")) {
+      noStroke();
+      fill(c);
+      float k = s * 0.25;   // きらめき（4 つの角）
+      beginShape();
+      vertex(cx, cy - s); vertex(cx + k, cy - k); vertex(cx + s, cy); vertex(cx + k, cy + k);
+      vertex(cx, cy + s); vertex(cx - k, cy + k); vertex(cx - s, cy); vertex(cx - k, cy - k);
+      endShape(CLOSE);
     } else if (id.equals("削除")) {
       noStroke();
       fill(c);
@@ -954,6 +1003,8 @@ class MemoScreen extends Screen {
         android.net.Uri u = androidPickFile();   // 【Android】スマホのファイル選択画面
         if (u != null) memo.insertUri(cur, u);
       }});
+    } else if (id.equals("チャットへ") || id.equals("AIへ")) {
+      pasteTo(cur, id.equals("チャットへ"));
     } else if (id.equals("絞込み")) {
       runDialog(new Runnable() { public void run() { filterDialog(); } });
     } else if (id.equals("ソート")) {
@@ -966,6 +1017,22 @@ class MemoScreen extends Screen {
         String what = cur.isFolder() ? "フォルダ「" + cur.displayTitle() + "」と、その中身をすべて" : "「" + cur.displayTitle() + "」を";
         if (memoConfirm("削除", what + "削除しますか？\n元に戻せません。")) { memo.delete(cur); pendingBack = true; }
       }});
+    }
+  }
+
+  // テキストの本文をチャット／AI の入力欄に貼り付けて、その画面を開く（送信はしない）
+  // 挿入したファイル（画像など）は貼り付けず、文章だけにする
+  void pasteTo(MemoItem it, boolean toChat) {
+    String t = it.plainText().trim();
+    if (t.length() == 0) { memo.say("貼り付ける文章がありません"); return; }
+    if (toChat) {
+      String cur = chatScreen.input;
+      chatScreen.input = cur.trim().length() > 0 ? cur + "\n" + t : t;   // 書きかけがあれば、その続きに足す
+      go(chatScreen);
+    } else {
+      String cur = aiScreen.input;
+      aiScreen.input = cur.trim().length() > 0 ? cur + "\n" + t : t;
+      go(aiScreen);
     }
   }
 
